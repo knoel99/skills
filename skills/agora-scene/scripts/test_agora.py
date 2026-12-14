@@ -7,11 +7,13 @@ import json
 import os
 import random
 import stat
+import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
 import unittest
+from unittest.mock import patch
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
@@ -145,7 +147,7 @@ def transcript(scene):
 FAKE_GROK = textwrap.dedent(
     """\
     #!/usr/bin/env python3
-    import json, os, sys, time
+    import json, os, sys
     args = sys.argv[1:]
 
     def grab(flag):
@@ -161,11 +163,6 @@ FAKE_GROK = textwrap.dedent(
     if mode == "sheet":
         data = open(os.environ["MOCK_SHEET"], encoding="utf-8").read()
         sys.stdout.write(json.dumps({"type": "text", "sessionId": "sheet-1", "data": data}) + "\\n")
-        raise SystemExit(0)
-    if mode == "timeout" and not record["resume"]:
-        sys.stdout.write(json.dumps({"type": "text", "sessionId": "kept-1", "data": ""}) + "\\n")
-        sys.stdout.flush()
-        time.sleep(30)
         raise SystemExit(0)
     bot = "ada"
     for line in prompt.splitlines():
@@ -248,7 +245,6 @@ class ChannelTests(unittest.TestCase):
             )
             heard = agora.collect_lines(scene, "ada", state)
             self.assertEqual(heard, ["[dm-ada-bo] ada: Over here.", "[public] ada: Hello there."])
-            self.assertNotIn("Not for ada.", "\n".join(heard))
             profile = agora._profile(scene, "ada")
             prompt = agora.participant_prompt(agora.sheet_text(scene), profile, heard, seed=True)
             self.assertIn("the march contract on the blue folder", prompt)
@@ -339,20 +335,32 @@ class LeakAndFloorTests(unittest.TestCase):
 
     def test_leave_is_final(self):
         with tempfile.TemporaryDirectory() as scene:
-            install(scene, [ADA, BO], quorum="2")
+            state = install(scene, [ADA, BO], quorum="1")
+            agora.commit_move(scene, state, "ada", turn("ada", "I am going.", action="leave"))
 
             def reply(prompt, _number):
                 if "ROLE: narrator" in prompt:
                     return "Ada leaves the room."
-                return turn(speaker_of(prompt) or "ada", "I am going.", action="leave")
+                return turn(speaker_of(prompt), "I will stay.")
 
             client = RecordingGrok(reply, seconds=1)
-            state = agora.run_scene(scene, client, ManualClock(), 60)
+            state = agora.run_scene(scene, client, ManualClock(), 60, stop_when=lambda s: s["turns"] >= 2)
             self.assertIn("ada", state["left"])
             self.assertEqual(agora.collect_lines(scene, "ada", state), [])
             self.assertIn("I am going.", transcript(scene))
-            later = [call for call in client.calls if speaker_of(call["prompt"]) == "ada"]
-            self.assertEqual(len(later), 1)
+            self.assertIn("**bo:** I will stay.", transcript(scene))
+            self.assertNotIn("ada", [speaker_of(call["prompt"]) for call in client.calls])
+
+    def test_private_leave_reaches_only_the_recipient(self):
+        with tempfile.TemporaryDirectory() as scene:
+            state = install(scene, [ADA, BO, CY])
+            goodbye = turn("ada", "For Bo only.", action="leave", channel="new:ada,bo")
+            self.assertEqual(agora.commit_move(scene, state, "ada", goodbye), "leave")
+            self.assertIn("ada", state["left"])
+            self.assertNotIn("For Bo only.", transcript(scene))
+            self.assertNotIn("For Bo only.", agora.write_report(scene))
+            self.assertEqual(agora.collect_lines(scene, "cy", state), [])
+            self.assertEqual(agora.collect_lines(scene, "bo", state), ["[dm-ada-bo] ada: For Bo only."])
 
     def test_a_left_bot_is_not_chosen(self):
         with tempfile.TemporaryDirectory() as scene:
@@ -361,7 +369,6 @@ class LeakAndFloorTests(unittest.TestCase):
             for seed in range(5):
                 choice = agora.choose_mode(state, random.Random(seed))
                 self.assertEqual(choice["bot"], "bo")
-                self.assertNotEqual(choice["bot"], "ada")
 
 
 class EffortAndSessionTests(unittest.TestCase):
@@ -402,33 +409,30 @@ class EffortAndSessionTests(unittest.TestCase):
     def test_session_is_kept_after_a_timeout(self):
         with tempfile.TemporaryDirectory() as scene:
             install(scene, [ADA], quorum="1")
-            fake = write_fake(scene)
-            log = os.path.join(scene, "mock.log")
-            os.environ["MOCK_LOG"] = log
-            os.environ["MOCK_MODE"] = "timeout"
-            try:
-                client = agora.SubprocessGrok(fake, timeout=0.4)
+            partial = b'{"type":"text","sessionId":"kept-1","data":""}\n'
+            reply = json.dumps({"type": "text", "data": turn("ada")})
+            responses = [
+                subprocess.TimeoutExpired("grok", 5, output=partial),
+                subprocess.CompletedProcess("grok", 0, stdout=reply),
+            ]
+            with patch.object(agora.subprocess, "run", side_effect=responses) as run:
                 agora.run_scene(
                     scene,
-                    client,
+                    agora.SubprocessGrok("grok"),
                     ManualClock(),
                     30,
-                    move_timeout=0.4,
+                    move_timeout=5,
                     stop_when=lambda state: state["turns"] >= 1,
                 )
-            finally:
-                os.environ.pop("MOCK_LOG", None)
-                os.environ.pop("MOCK_MODE", None)
-            rows = log_rows(log)
-            self.assertGreaterEqual(len(rows), 2)
-            self.assertEqual(rows[0]["resume"], "")
-            self.assertEqual(rows[1]["resume"], "kept-1")
-            self.assertIn("You are one participant in a live conversation.", rows[0]["prompt"])
-            self.assertNotIn("You are one participant in a live conversation.", rows[1]["prompt"])
-            self.assertIn("the march contract on the blue folder", rows[0]["prompt"])
-            self.assertNotIn("the march contract on the blue folder", rows[1]["prompt"])
-            sessions = json.loads(agora._read(os.path.join(scene, "sessions.json")))
-            self.assertEqual(sessions["ada"], "kept-1")
+            first, retry = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(run.call_args_list[0].kwargs["timeout"], 5)
+            self.assertNotIn("--resume", first)
+            self.assertEqual(retry[retry.index("--resume") + 1], "kept-1")
+            for marker in ("You are one participant in a live conversation.", ADA[3]):
+                self.assertIn(marker, first[first.index("-p") + 1])
+                self.assertNotIn(marker, retry[retry.index("-p") + 1])
+            self.assertIn("**ada:** Hello.", transcript(scene))
+            self.assertEqual(agora.load_sessions(scene)["ada"], "kept-1")
 
     def test_show_announces_thinking_only_when_asked(self):
         with tempfile.TemporaryDirectory() as scene:
@@ -511,6 +515,7 @@ class AsyncAndGateTests(unittest.TestCase):
                 turn("ada", "One more.", action="whisper", channel="new:ada,bo,dee"),
             )
             self.assertEqual(blocked, "cap")
+            self.assertIn("Public turns: 0", agora.write_report(scene))
             names = os.listdir(os.path.join(scene, "channels"))
             private = [name for name in names if name.startswith("dm-") or name.startswith("huddle-")]
             self.assertEqual(sorted(private), sorted([
@@ -556,13 +561,30 @@ class AsyncAndGateTests(unittest.TestCase):
                 prompt = agora.narrator_prompt(page, ["[public] ada: Hello."], seed=True)
                 self.assertNotIn("the march contract on the blue folder", prompt)
                 self.assertIn("a small room", prompt)
-                self.assertEqual(agora.main(["pilot", "--scene", scene, "--grok", fake]), 2)
-                agora._write(os.path.join(scene, "sheet.md"), page.replace("approved: no", "approved: yes"))
-                self.assertEqual(agora.main(["run", "--scene", scene, "--grok", fake]), 2)
+                args = ["--scene", scene, "--grok", fake]
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(agora.main(["pilot", *args]), 2)
+                    self.assertEqual(agora.main(["run", *args]), 2)
+                    agora._write(os.path.join(scene, "sheet.md"), page.replace("approved: no", "approved: yes"))
+                    self.assertEqual(agora.main(["run", *args]), 2)
+                self.assertEqual(len(log_rows(log)), 1)
             finally:
                 os.environ.pop("MOCK_LOG", None)
                 os.environ.pop("MOCK_MODE", None)
                 os.environ.pop("MOCK_SHEET", None)
+
+    def test_approved_pilot_then_run(self):
+        with tempfile.TemporaryDirectory() as scene:
+            install(scene, [ADA], quorum="1", duration="3 m")
+            page = agora.sheet_text(scene).replace("approved: no", "approved: yes")
+            agora._write(os.path.join(scene, "sheet.md"), page)
+            client = RecordingGrok(lambda prompt, n: turn("ada", f"Line {n}."), seconds=120)
+            report = os.path.join(scene, "report.md")
+            with patch.multiple(agora, WallClock=ManualClock, SubprocessGrok=lambda *_: client):
+                self.assertEqual(agora.main(["pilot", "--scene", scene]), 0)
+                self.assertIn("Public turns: 1", agora._read(report))
+                self.assertEqual(agora.main(["run", "--scene", scene]), 0)
+                self.assertIn("**ada:** Line 3.", agora._read(report))
 
     def test_incomplete_sheet_is_rejected(self):
         with self.assertRaises(ValueError) as caught:
@@ -640,6 +662,17 @@ class ReviewFixTests(unittest.TestCase):
         self.assertNotIn("You are one participant in a live conversation.", client.calls[1][0])
         self.assertIn("Say it again.", client.calls[1][0])
 
+    def test_report_leaves_an_unfinished_record_intact(self):
+        with tempfile.TemporaryDirectory() as scene:
+            state = install(scene, [ADA, BO])
+            agora.commit_move(scene, state, "ada", turn("ada"))
+            path = os.path.join(scene, "channels", "public.jsonl")
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write('{"id": 2, "text":')
+            before = agora._read(path)
+            self.assertIn("Public turns: 1", agora.write_report(scene))
+            self.assertEqual(agora._read(path), before)
+
     def test_a_torn_last_line_is_repaired(self):
         with tempfile.TemporaryDirectory() as scene:
             path = os.path.join(scene, "channels", "public.jsonl")
@@ -667,9 +700,17 @@ class ReviewFixTests(unittest.TestCase):
                 handle.write(first + "\n{broken\n" + second + "\n")
             with self.assertRaises(json.JSONDecodeError):
                 agora._read_events(path)
-            with open(path, "w", encoding="utf-8") as handle:
-                handle.write(first)
-            self.assertEqual(agora._read_events(path)[0]["id"], 1)
+
+    def test_append_after_valid_record_without_final_newline(self):
+        with tempfile.TemporaryDirectory() as scene:
+            state = install(scene, [ADA, BO])
+            agora.commit_move(scene, state, "ada", turn("ada", "First."))
+            with open(os.path.join(scene, "channels", "public.jsonl"), "rb+") as handle:
+                handle.seek(-1, os.SEEK_END)
+                handle.truncate()
+            self.assertEqual(public_events(scene)[0]["id"], 1)
+            agora.commit_move(scene, state, "bo", turn("bo", "Next."))
+            self.assertEqual(transcript(scene), "**ada:** First.\n**bo:** Next.\n")
 
     def test_a_worker_exception_is_silence_and_leaves_the_line_unread(self):
         with tempfile.TemporaryDirectory() as scene:
