@@ -13,8 +13,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyyaml
-      - name: Validate skills and marketplace
+      - name: Validate skills and plugin manifests
         run: python3 scripts/validate_skills.py
+      - name: Test packaging and installation
+        run: python3 -m unittest scripts/test_*.py
 
   test:
     runs-on: ubuntu-latest
@@ -24,9 +26,4 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run unit tests of every skill
-        run: |
-          set -e
-          for t in skills/*/*/scripts/test_*.py; do
-            echo "→ $t"
-            python3 -m unittest "$t"
-          done
+        run: python3 -m unittest skills/*/scripts/test_*.py

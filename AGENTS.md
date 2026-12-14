@@ -34,6 +34,8 @@ ponytail plugin. `ponytail-review` reviews a diff against it.
 
 ## This repository
 
-- Skills live in `skills/<group>/<name>/SKILL.md`; validate with
+- Skills live in `skills/<name>/SKILL.md`; validate with
   `python3 scripts/validate_skills.py`.
-- Tests: `python3 -m unittest skills/*/*/scripts/test_*.py`.
+- Edit `plugin.json` for plugin metadata. Regenerate the client manifests with
+  `python3 scripts/validate_skills.py --sync`.
+- Run `python3 -m unittest scripts/test_*.py skills/*/scripts/test_*.py`.
