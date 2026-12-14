@@ -86,8 +86,8 @@ def on_tool(state, sink, name, raw, status):
 
 def handle(obj, state, sink):
     kind = obj.get("type")
-    if kind == "stream_event":
-        return
+    if kind in ("system", "text", "assistant", "end", "result"):
+        state.session = obj.get("sessionId") or obj.get("session_id") or state.session
     if kind == "thought":
         state.phase = "Thinking"
         return
@@ -110,7 +110,12 @@ def handle(obj, state, sink):
         sink({"kind": "tool_update", "status": status, "action": state.action})
         return
     if kind == "text":
-        data = obj.get("data") or ""
+        data = obj.get("data")
+        content = obj.get("content")
+        if not data and isinstance(content, dict) and content.get("type") == "text":
+            data = content.get("text")
+        if not isinstance(data, str):
+            return
         state.text_parts.append(data)
         state.phase = "Writing"
         if data.strip():
@@ -123,22 +128,18 @@ def handle(obj, state, sink):
         flush_text(state, sink)
         state.done = True
         state.phase = "Done"
-        state.session = obj.get("sessionId") or obj.get("session_id") or state.session
         state.action = "process exited"
         sink({"kind": "end", "stop": obj.get("stopReason")})
         return
     if kind == "error":
+        flush_text(state, sink)
         state.done = True
         state.error = True
         state.phase = "Error"
         state.action = short(obj.get("message") or "error", 140)
         sink({"kind": "error", "message": state.action})
         return
-    if kind == "system":
-        state.session = obj.get("session_id") or state.session
-        return
     if kind == "assistant":
-        state.session = obj.get("session_id") or state.session
         content = (obj.get("message") or {}).get("content") or []
         for block in content:
             if not isinstance(block, dict):
@@ -173,7 +174,6 @@ def handle(obj, state, sink):
         state.done = True
         state.error = bool(obj.get("is_error"))
         state.phase = "Error" if state.error else "Done"
-        state.session = obj.get("session_id") or state.session
         state.duration_ms = obj.get("duration_ms") or state.duration_ms
         result = obj.get("result") or ""
         if result:
@@ -202,16 +202,16 @@ def pid_alive(pid_file):
     return True
 
 
-def consume(path, position, pending, state, sink):
+def consume(path, position, pending, state, sink, final):
     if not os.path.exists(path):
         return position, pending
     with open(path, "r", encoding="utf-8", errors="replace") as source:
         source.seek(position)
         chunk = source.read()
         position = source.tell()
-    if not chunk:
-        return position, pending
     pending += chunk
+    if final:
+        pending += "\n"
     while "\n" in pending:
         line, pending = pending.split("\n", 1)
         line = line.strip()
@@ -249,34 +249,27 @@ def main():
     args = parser.parse_args()
 
     state = State(time.time())
-    written = 0
-    records = []
-
-    def sink(record):
-        records.append(record)
-
     position = 0
     pending = ""
     drained = False
     while True:
-        position, pending = consume(args.log, position, pending, state, sink)
-        if len(records) > written:
-            with open(args.messages, "a", encoding="utf-8") as handle:
-                for record in records[written:]:
-                    handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            written = len(records)
-        publish(args, state)
-        if args.once:
-            return
         alive = pid_alive(args.pid_file)
-        if not alive and drained:
-            if not state.done:
-                state.done = True
-                state.action = state.action if state.action != "launched" else "process exited"
-                publish(args, state)
+        final = not alive and (drained or args.once)
+        records = []
+        position, pending = consume(args.log, position, pending, state, records.append, final)
+        if final and not state.done:
+            flush_text(state, records.append)
+            state.done = True
+            state.phase = "Done"
+            state.action = "process exited"
+        if records:
+            with open(args.messages, "a", encoding="utf-8") as handle:
+                for record in records:
+                    handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        publish(args, state)
+        if args.once or final:
             return
-        if not alive:
-            drained = True
+        drained = not alive
         time.sleep(0.5 if not alive else 1)
 
 

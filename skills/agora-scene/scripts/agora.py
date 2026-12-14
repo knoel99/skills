@@ -353,15 +353,6 @@ def commit_move(scene_dir, state, bot, text, mode="speak", target=None, session_
         save_state(scene_dir, state)
         return "leak"
     action = parsed["action"]
-    if action == "leave":
-        _write_public(scene_dir, state, bot, "speak", parsed["message"])
-        if bot not in state["left"]:
-            state["left"].append(bot)
-        state["open_public_id"] = None
-        state["open_speaker"] = None
-        _mind(scene_dir, bot, parsed)
-        _after(scene_dir, state, bot, parsed, seconds, session_id, "leave")
-        return "leave"
     route, members = _route(parsed, bot, target, state)
     if route == "skip":
         _csv(scene_dir, state, bot, action, parsed["channel"], seconds, 0, session_id, "channel")
@@ -370,7 +361,7 @@ def commit_move(scene_dir, state, bot, text, mode="speak", target=None, session_
         _cut_open(scene_dir, state, bot)
         state["dirty"] = True
     if route == "public":
-        _write_public(scene_dir, state, bot, action, parsed["message"])
+        _write_public(scene_dir, state, bot, "speak" if action == "leave" else action, parsed["message"])
         if action == "speak":
             state["open_public_id"] = state["last_public_id"]
             state["open_speaker"] = bot
@@ -383,15 +374,19 @@ def commit_move(scene_dir, state, bot, text, mode="speak", target=None, session_
             if action in ("silence", "gesture"):
                 state["dirty"] = True
     else:
-        note = _write_private(scene_dir, state, bot, action, parsed["message"], members)
-        if note == "cap":
+        if _write_private(scene_dir, state, bot, action, parsed["message"], members) == "cap":
             _csv(scene_dir, state, bot, action, parsed["channel"], seconds, 0, session_id, "cap")
             save_state(scene_dir, state)
             return "cap"
         state["open_public_id"] = None
         state["open_speaker"] = None
-        if note == "ok" and _channel_key(members) in (state.get("private_channels") or []):
-            state["dirty"] = True
+        state["dirty"] = True
+    note = ""
+    if action == "leave":
+        if bot not in state["left"]:
+            state["left"].append(bot)
+        state["dirty"] = True
+        note = "leave"
     _mind(scene_dir, bot, parsed)
     state["effort"][bot] = parsed["effort"]
     state["show"][bot] = parsed["show"]
@@ -406,10 +401,10 @@ def commit_move(scene_dir, state, bot, text, mode="speak", target=None, session_
         seconds,
         len(parsed["message"].split()),
         session_id,
-        "",
+        note,
     )
     save_state(scene_dir, state)
-    return "ok"
+    return note or "ok"
 
 
 def run_scene(scene_dir, client, clock, duration_s, rng=None, move_timeout=MOVE_TIMEOUT, stop_when=None):
@@ -462,13 +457,15 @@ def write_report(scene_dir):
     state = load_state(scene_dir)
     sheet = _sheet_map(sheet_text(scene_dir))
     transcript = _read(os.path.join(scene_dir, "transcript.md")).strip()
+    events = _read_events(os.path.join(scene_dir, "channels", "public.jsonl"), repair=False)
+    public_turns = sum(event.get("kind", "line") == "line" for event in events)
     left = ", ".join(state["left"]) if state["left"] else "nobody"
     lines = [
         "# Scene report",
         "",
         f"Place: {sheet.get('place', '')}",
         f"Duration asked: {sheet.get('duration', '')}",
-        f"Public turns: {state.get('turns', 0)}",
+        f"Public turns: {public_turns}",
         f"Left: {left}",
         f"Blocked writes: {state.get('leaks_blocked', 0)}",
         "",
@@ -966,16 +963,6 @@ def _mind(scene_dir, bot, parsed):
     )
 
 
-def _after(scene_dir, state, bot, parsed, seconds, session_id, note):
-    state["effort"][bot] = parsed["effort"]
-    state["show"][bot] = parsed["show"]
-    state["turns"] = state.get("turns", 0) + 1
-    state["dirty"] = True
-    _render(scene_dir)
-    _csv(scene_dir, state, bot, "leave", "public", seconds, len(parsed["message"].split()), session_id, note)
-    save_state(scene_dir, state)
-
-
 def _render(scene_dir):
     lines = []
     for event in _read_events(os.path.join(scene_dir, "channels", "public.jsonl")):
@@ -1313,7 +1300,7 @@ def _stream_session(stdout):
     return found
 
 
-def _read_events(path):
+def _read_events(path, *, repair=True):
     if not os.path.exists(path):
         return []
     raw_lines = _read(path).splitlines()
@@ -1328,8 +1315,9 @@ def _read_events(path):
         except json.JSONDecodeError:
             if index != last:
                 raise
-            head = "\n".join(raw_lines[:index])
-            _write(path, head + ("\n" if head else ""))
+            if repair:
+                head = "\n".join(raw_lines[:index])
+                _write(path, head + ("\n" if head else ""))
             return events
     return events
 
@@ -1348,8 +1336,7 @@ def _write_events(path, events):
 
 def _append_jsonl(path, record):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    dt.append_line(path, json.dumps(record, ensure_ascii=False))
 
 
 def _read(path):

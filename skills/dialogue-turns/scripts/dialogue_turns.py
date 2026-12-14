@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 __all__ = [
     "parse_turn",
     "apply_turn",
+    "append_line",
     "render_scene",
     "parse_scene",
     "private_context",
@@ -122,9 +123,9 @@ def apply_turn(run_dir, turn, roster):
     if extra:
         record.update(extra)
         record["message"] = message
-    _append_text(thoughts_path, json.dumps(record, ensure_ascii=False))
+    append_line(thoughts_path, json.dumps(record, ensure_ascii=False))
     if _is_public(extra):
-        _append_text(os.path.join(run_dir, "transcript.md"), _public_line(bot, message))
+        append_line(os.path.join(run_dir, "transcript.md"), _public_line(bot, message))
     return {"turn": number, "timestamp": timestamp, "bot": bot, "public": _is_public(extra)}
 
 
@@ -203,23 +204,27 @@ def narrator_context(run_dir):
     return {"transcript": _read_text(os.path.join(run_dir, "transcript.md"))}
 
 
+def _private_line(text):
+    return " ".join(str(text).split())
+
+
 def remember_private(run_dir, bot, text):
     """Store one private line for this bot. Other bots must not repeat it."""
     if not run_dir or not str(run_dir).strip():
         raise ValueError("run_dir is required")
     _validate_bot_name(bot)
-    line = " ".join(str(text).split())
+    line = _private_line(text)
     if len(line) < _MIN_PRIVATE:
         raise ValueError("private text is too short")
     path = _private_path(run_dir, bot)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    _append_text(path, line)
+    append_line(path, line)
 
 
 def check_leak(run_dir, bot, text):
     """Raise if text contains another bot's private line. Own lines are allowed."""
     _validate_bot_name(bot)
-    haystack = "" if text is None else str(text)
+    haystack = _private_line(text)
     for owner, snippet in _other_private(run_dir, bot):
         if snippet in haystack:
             raise ValueError(f"leak from {owner}")
@@ -552,7 +557,7 @@ def _other_private(run_dir, bot):
                 continue
             path = os.path.join(private_dir, name)
             for line in _read_text(path).splitlines():
-                snippet = line.strip()
+                snippet = _private_line(line)
                 if len(snippet) >= _MIN_PRIVATE:
                     found.append((owner, snippet))
     thoughts_dir = os.path.join(run_dir, "thoughts")
@@ -564,13 +569,10 @@ def _other_private(run_dir, bot):
             if owner == bot:
                 continue
             for record in _read_jsonl(os.path.join(thoughts_dir, name)):
-                snippet = str(record.get("thoughts", "")).strip()
-                if len(snippet) >= _MIN_PRIVATE:
-                    found.append((owner, snippet))
-                for key in ("goal", "secret", "witness"):
-                    extra = str(record.get(key, "")).strip()
-                    if len(extra) >= _MIN_PRIVATE:
-                        found.append((owner, extra))
+                for key in ("thoughts", "goal", "secret", "witness"):
+                    snippet = _private_line(record.get(key, ""))
+                    if len(snippet) >= _MIN_PRIVATE:
+                        found.append((owner, snippet))
     return found
 
 
@@ -600,7 +602,7 @@ def _read_text(path):
         return handle.read()
 
 
-def _append_text(path, text):
+def append_line(path, text):
     if not text.endswith("\n"):
         text += "\n"
     prefix = ""
