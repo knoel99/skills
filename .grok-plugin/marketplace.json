@@ -1,0 +1,19 @@
+{
+  "name": "knoel99-skills",
+  "owner": {
+    "name": "knoel99"
+  },
+  "metadata": {
+    "description": "Run multi-bot scenes with Grok, check dialogue privacy, track jobs and explain academic ideas through stories."
+  },
+  "plugins": [
+    {
+      "name": "knoel99-skills",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/knoel99/skills.git"
+      },
+      "description": "Run multi-bot scenes with Grok, check dialogue privacy, track jobs and explain academic ideas through stories."
+    }
+  ]
+}

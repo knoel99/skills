@@ -4,29 +4,13 @@
     "name": "knoel99"
   },
   "metadata": {
-    "description": "Personal Agent Skills for Claude Code and Grok Build.",
-    "version": "2.0.0"
+    "description": "Run multi-bot scenes with Grok, check dialogue privacy, track jobs and explain academic ideas through stories."
   },
   "plugins": [
     {
-      "name": "grokbot",
-      "description": "Multi-bot scenes with one headless grok session per bot: orchestration, private/public dialogue turns and run status.",
+      "name": "knoel99-skills",
       "source": "./",
-      "strict": false,
-      "skills": [
-        "./skills/grokbot/agora-scene",
-        "./skills/grokbot/dialogue-turns",
-        "./skills/grokbot/grok-status"
-      ]
-    },
-    {
-      "name": "general",
-      "description": "Academic principles illustrated through short stories.",
-      "source": "./",
-      "strict": false,
-      "skills": [
-        "./skills/general/amanda-askill"
-      ]
+      "description": "Run multi-bot scenes with Grok, check dialogue privacy, track jobs and explain academic ideas through stories."
     }
   ]
 }

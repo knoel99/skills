@@ -25,14 +25,14 @@ Use the first one that exists, and call it `STATUS`:
 
 Only if neither exists, ask once before downloading. Show this URL:
 
-`https://github.com/knoel99/skills/tree/master/skills/grokbot/grok-status`
+`https://github.com/knoel99/skills/tree/master/skills/grok-status`
 
 Do not download before a yes. On no, stop. On yes, run:
 
 ```bash
 mkdir -p ~/.grok/heavy
 curl -fsSL -o ~/.grok/heavy/status.py.tmp \
-  https://raw.githubusercontent.com/knoel99/skills/master/skills/grokbot/grok-status/scripts/grok-status.py \
+  https://raw.githubusercontent.com/knoel99/skills/master/skills/grok-status/scripts/grok-status.py \
   && python3 ~/.grok/heavy/status.py.tmp --help >/dev/null \
   && mv ~/.grok/heavy/status.py.tmp ~/.grok/heavy/status.py
 ```
